@@ -1,0 +1,12 @@
+{
+  "name": "guard-bot",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=22.12.0" },
+  "dependencies": {
+    "discord.js": "^14",
+    "@discordjs/voice": "^0.19",
+    "@snazzah/davey": "^0.1"
+  }
+}
