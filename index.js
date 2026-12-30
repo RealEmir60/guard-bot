@@ -279,15 +279,26 @@ cmd('yedek', 'Ayarları SETTINGS_JSON için dışa aktar', P.Administrator, null
   await i.editReply({ files: [{ attachment: Buffer.from(JSON.stringify({ [i.guildId]: cfg(i.guildId) })), name: 'settings.json' }] });
 });
 
+const card = (i, text, color = 0x5865f2) => new EmbedBuilder()
+  .setColor(color)
+  .setAuthor({ name: i.guild.name, iconURL: i.guild.iconURL() ?? undefined })
+  .setDescription(text.slice(0, 4096))
+  .setFooter({ text: `${i.user.tag} kullandı • /${i.commandName}`, iconURL: i.user.displayAvatarURL() })
+  .setTimestamp();
+
 client.on(Events.InteractionCreate, async (i) => {
   if (!i.isChatInputCommand() || !i.inGuild()) return;
   try {
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    await i.deferReply(i.commandName === 'yedek' ? { flags: MessageFlags.Ephemeral } : {});
     if (STAFF.has(i.commandName) && !isOwner(i.guild, i.user.id) && !hasRole(i.member, YETKILI_ROL_ID) && !hasRole(i.member, YONETICI_ROL_ID))
       throw new Error('Bu komutu sadece yetkili rolündekiler kullanabilir.');
     const out = await run[i.commandName](i);
-    if (out) await i.editReply({ content: out.slice(0, 2000), allowedMentions: { parse: [] } });
-  } catch (err) { await i.editReply(`❌ ${err.message}`).catch(() => {}); }
+    if (out) await i.editReply({ embeds: [card(i, out)] });
+  } catch (err) {
+    // Hata mesajını sadece komutu kullanan görür
+    await i.deleteReply().catch(() => {});
+    await i.followUp({ embeds: [card(i, `❌ ${err.message}`, 0xed4245)], flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
 });
 
 const setup = (g) => g.commands.set(commands).catch((e) => console.error(e.message));
