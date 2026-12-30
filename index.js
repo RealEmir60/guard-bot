@@ -24,6 +24,7 @@ const cfg = (id) => (db[id] = { ...structuredClone(DEFAULTS), ...db[id] });
 const save = () => fs.writeFileSync('data.json', JSON.stringify(db));
 
 const client = new Client({
+  presence: { activities: [{ name: 'Beyazatlı Family', state: 'Beyazatlı Family', type: 4 }] }, // 4 = özel durum
   intents: ['Guilds', 'GuildMembers', 'GuildModeration', 'GuildMessages', 'MessageContent', 'GuildVoiceStates', 'GuildWebhooks']
     .map((i) => GatewayIntentBits[i]),
 });
@@ -312,5 +313,16 @@ client.once(Events.ClientReady, async () => {
     if (ch) joinVoice(ch);
   }
 });
+// Ses nöbetçisi: bot kanalda değilse dakikada bir geri sokar
+setInterval(() => {
+  if (!client.isReady()) return;
+  for (const g of client.guilds.cache.values()) {
+    const ch = g.channels.cache.get(cfg(g.id).voice);
+    if (!ch) continue;
+    const state = getVoiceConnection(g.id)?.state.status;
+    if (!state || state === VS.Disconnected || g.members.me?.voice.channelId !== ch.id) joinVoice(ch);
+  }
+}, 60_000);
+
 process.on('unhandledRejection', (e) => console.error(e));
 client.login(TOKEN);
