@@ -6,7 +6,7 @@ const {
 } = require('discord.js');
 const { joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus: VS } = require('@discordjs/voice');
 
-const { TOKEN, OWNER_IDS = '', YONETICI_ROL_ID = '', YETKILI_ROL_ID = '', PORT = 3000 } = process.env;
+const { TOKEN, OWNER_IDS = '', YONETICI_ROL_ID = '', GUVENLI_ID = '', PORT = 3000 } = process.env;
 if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
 
 // Render web servisi için basit HTTP sunucusu
@@ -14,7 +14,7 @@ http.createServer((_, res) => res.end('Guard bot aktif')).listen(PORT);
 
 /* ---------- Ayarlar ---------- */
 const DEFAULTS = {
-  log: null, voice: null, whitelist: [], warns: {}, badWords: [],
+  log: null, voice: null, whitelist: [], badWords: [],
   guard: true, link: true, spam: true, caps: false, raid: true, punish: 'rolal', minAge: 0,
 };
 let db = {};
@@ -22,6 +22,7 @@ try { db = JSON.parse(fs.readFileSync('data.json')); }
 catch { try { db = JSON.parse(process.env.SETTINGS_JSON || '{}'); } catch { console.error('SETTINGS_JSON bozuk'); } }
 const cfg = (id) => (db[id] = { ...structuredClone(DEFAULTS), ...db[id] });
 const save = () => fs.writeFileSync('data.json', JSON.stringify(db));
+const ids = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
 
 const client = new Client({
   presence: { activities: [{ name: 'Beyazatlı Family', state: 'Beyazatlı Family', type: 4 }] }, // 4 = özel durum
@@ -29,8 +30,9 @@ const client = new Client({
     .map((i) => GatewayIntentBits[i]),
 });
 
-const isOwner = (g, id) => id === g.ownerId || OWNER_IDS.split(',').map((s) => s.trim()).includes(id);
-const trusted = (g, id) => id === client.user.id || isOwner(g, id) || cfg(g.id).whitelist.includes(id);
+const isOwner = (g, id) => id === g.ownerId || ids(OWNER_IDS).includes(id);
+const trusted = (g, id) => id === client.user.id || isOwner(g, id)
+  || ids(GUVENLI_ID).includes(id) || cfg(g.id).whitelist.includes(id);
 
 async function log(guild, title, text, color = 0xed4245) {
   const ch = guild.channels.cache.get(cfg(guild.id).log);
@@ -155,86 +157,25 @@ function joinVoice(channel) {
 
 /* ---------- Komutlar ---------- */
 const commands = [], run = {};
-const STAFF = new Set(['kick', 'sustur', 'susturma-kaldir', 'uyar', 'uyarilar', 'uyari-temizle', 'sil', 'kilit', 'yavasmod', 'rol', 'nick']);
-const ids = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
-const hasRole = (m, v) => m.roles.cache.some((r) => ids(v).includes(r.id));
 function cmd(name, desc, perm, build, fn) {
   const s = new Slash().setName(name).setDescription(desc).setContexts(0);
-  if (perm && !STAFF.has(name)) s.setDefaultMemberPermissions(perm);
+  if (perm) s.setDefaultMemberPermissions(perm);
   build?.(s);
   commands.push(s.toJSON());
   run[name] = fn;
 }
 const user = (s) => s.addUserOption((o) => o.setName('kullanici').setDescription('Kullanıcı').setRequired(true));
-const reason = (s) => s.addStringOption((o) => o.setName('sebep').setDescription('Sebep'));
-const userReason = (s) => { user(s); reason(s); };
-const why = (i) => `${i.user.tag}: ${i.options.getString('sebep') ?? 'Sebep yok'}`;
-// Hedef, komutu kullanandan ve bottan aşağıda olmalı
-function target(i) {
-  const m = i.options.getMember('kullanici');
-  if (!m) throw new Error('Üye bulunamadı.');
-  if (m.id === i.guild.ownerId || (i.user.id !== i.guild.ownerId && m.roles.highest.position >= i.member.roles.highest.position))
-    throw new Error('Bu kişiye işlem yapamazsın.');
-  return m;
-}
 
 // YONETICI_ROL_ID rolündekiler veya sahipler
 const adminOnly = (i) => {
-  if (!isOwner(i.guild, i.user.id) && !hasRole(i.member, YONETICI_ROL_ID))
+  if (!isOwner(i.guild, i.user.id) && !i.member.roles.cache.some((r) => ids(YONETICI_ROL_ID).includes(r.id)))
     throw new Error('Bu komutu sadece yönetici rolündekiler kullanabilir.');
 };
+// Yalnızca sahip / OWNER_IDS
+const ownerOnly = (i) => { if (!isOwner(i.guild, i.user.id)) throw new Error('Sadece sunucu sahibi kullanabilir.'); };
 
 cmd('yardim', 'Komut listesi', null, null, () => commands.map((c) => `\`/${c.name}\` ${c.description}`).join('\n'));
 cmd('ping', 'Gecikme', null, null, () => `🏓 ${client.ws.ping} ms`);
-cmd('sunucu', 'Sunucu bilgisi', null, null, (i) => `**${i.guild.name}**\nÜye: ${i.guild.memberCount}\nKanal: ${i.guild.channels.cache.size}\nRol: ${i.guild.roles.cache.size}`);
-cmd('profil', 'Kullanıcı bilgisi ve avatar', null, user, (i) => {
-  const u = i.options.getUser('kullanici');
-  return `**${u.tag}** (${u.id})\nHesap: <t:${Math.floor(u.createdTimestamp / 1000)}:R>\n${u.displayAvatarURL({ size: 512 })}`;
-});
-cmd('ban', 'Yasakla', null, userReason, async (i) => { adminOnly(i); const m = target(i); await m.ban({ reason: why(i) }); return `🔨 ${m.user.tag} yasaklandı.`; });
-cmd('unban', 'Yasak kaldır', null, (s) => s.addStringOption((o) => o.setName('id').setDescription('Kullanıcı ID').setRequired(true)),
-  async (i) => { adminOnly(i); await i.guild.members.unban(i.options.getString('id')); return '✅ Yasak kaldırıldı.'; });
-cmd('kick', 'Sunucudan at', P.KickMembers, userReason, async (i) => { const m = target(i); await m.kick(why(i)); return `👢 ${m.user.tag} atıldı.`; });
-cmd('sustur', 'Zaman aşımı ver', P.ModerateMembers, (s) => {
-  user(s);
-  s.addIntegerOption((o) => o.setName('dakika').setDescription('Süre').setRequired(true).setMinValue(1).setMaxValue(40320));
-  reason(s);
-}, async (i) => { const m = target(i); await m.timeout(i.options.getInteger('dakika') * 60_000, why(i)); return `🔇 ${m} susturuldu.`; });
-cmd('susturma-kaldir', 'Zaman aşımını kaldır', P.ModerateMembers, user, async (i) => { const m = target(i); await m.timeout(null); return `🔊 ${m} açıldı.`; });
-cmd('uyar', 'Uyarı ver', P.ModerateMembers, userReason, (i) => {
-  const m = target(i), w = cfg(i.guildId).warns;
-  (w[m.id] ??= []).push(why(i)); save();
-  return `⚠️ ${m} uyarıldı (toplam ${w[m.id].length}).`;
-});
-cmd('uyarilar', 'Uyarıları göster', P.ModerateMembers, user, (i) => cfg(i.guildId).warns[i.options.getUser('kullanici').id]?.slice(-10).join('\n') || 'Uyarı yok.');
-cmd('uyari-temizle', 'Uyarıları sil', P.ModerateMembers, user, (i) => { delete cfg(i.guildId).warns[target(i).id]; save(); return '🧹 Temizlendi.'; });
-cmd('sil', 'Toplu mesaj sil', P.ManageMessages, (s) => s.addIntegerOption((o) => o.setName('adet').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
-  async (i) => `🗑️ ${(await i.channel.bulkDelete(i.options.getInteger('adet'), true)).size} mesaj silindi.`);
-cmd('kilit', 'Kanalı kilitle/aç', P.ManageChannels, (s) => s.addBooleanOption((o) => o.setName('kapali').setDescription('Kilitli mi?').setRequired(true)), async (i) => {
-  const on = i.options.getBoolean('kapali');
-  await i.channel.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: on ? false : null });
-  return on ? '🔒 Kilitlendi.' : '🔓 Açıldı.';
-});
-cmd('yavasmod', 'Yavaş mod', P.ManageChannels, (s) => s.addIntegerOption((o) => o.setName('saniye').setDescription('0 = kapalı').setRequired(true).setMinValue(0).setMaxValue(21600)),
-  async (i) => { await i.channel.setRateLimitPerUser(i.options.getInteger('saniye')); return '🐢 Ayarlandı.'; });
-cmd('rol', 'Rol ver/al', P.ManageRoles, (s) => {
-  user(s);
-  s.addRoleOption((o) => o.setName('rol').setDescription('Rol').setRequired(true));
-}, async (i) => {
-  const m = target(i), r = i.options.getRole('rol');
-  if (i.user.id !== i.guild.ownerId && r.position >= i.member.roles.highest.position) throw new Error('Bu rol senden yüksek.');
-  if (isDanger(r) && !isOwner(i.guild, i.user.id)) throw new Error('Yetkili rolleri sadece sahip verebilir.');
-  if ([...ids(YONETICI_ROL_ID), ...ids(YETKILI_ROL_ID)].includes(r.id) && !isOwner(i.guild, i.user.id))
-    throw new Error('Yönetici/yetkili rollerini sadece sahip verip alabilir.');
-  const had = m.roles.cache.has(r.id);
-  await m.roles[had ? 'remove' : 'add'](r);
-  return `${m}: ${r.name} ${had ? 'alındı' : 'verildi'}.`;
-});
-cmd('nick', 'Takma ad değiştir', P.ManageNicknames, (s) => { user(s); s.addStringOption((o) => o.setName('isim').setDescription('Boşsa sıfırlanır').setMaxLength(32)); },
-  async (i) => { await target(i).setNickname(i.options.getString('isim')); return '✏️ Değiştirildi.'; });
-
-// Aşağıdakiler yalnızca sahip / OWNER_IDS
-const ownerOnly = (i) => { if (!isOwner(i.guild, i.user.id)) throw new Error('Sadece sunucu sahibi kullanabilir.'); };
 cmd('ses', 'Botu ses kanalına sok / çıkar', null, (s) => s
   .addSubcommand((c) => c.setName('katil').setDescription('Kanala katıl').addChannelOption((o) => o.setName('kanal').setDescription('Ses kanalı').setRequired(true).addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice)))
   .addSubcommand((c) => c.setName('ayril').setDescription('Kanaldan ayrıl')), (i) => {
@@ -260,8 +201,8 @@ cmd('koruma', 'Koruma ayarları', P.Administrator, (s) => {
   c.minAge = o.getInteger('hesap-yasi') ?? c.minAge;
   c.log = o.getChannel('log')?.id ?? c.log;
   save();
-  const { warns, whitelist, badWords, ...view } = c;
-  return '⚙️ Ayarlar:\n' + Object.entries(view).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const view = ['log', 'voice', 'guard', 'link', 'spam', 'caps', 'raid', 'punish', 'minAge'];
+  return '⚙️ Ayarlar:\n' + view.map((k) => `${k}: ${c[k]}`).join('\n');
 });
 cmd('guvenli', 'Güvenli listeye ekle/çıkar', P.Administrator, user, (i) => {
   ownerOnly(i);
@@ -291,9 +232,7 @@ client.on(Events.InteractionCreate, async (i) => {
   if (!i.isChatInputCommand() || !i.inGuild()) return;
   try {
     await i.deferReply(i.commandName === 'yedek' ? { flags: MessageFlags.Ephemeral } : {});
-    if (STAFF.has(i.commandName) && !isOwner(i.guild, i.user.id) && !hasRole(i.member, YETKILI_ROL_ID) && !hasRole(i.member, YONETICI_ROL_ID))
-      throw new Error('Bu komutu sadece yetkili rolündekiler kullanabilir.');
-    const out = await run[i.commandName](i);
+    const out = await run[i.commandName]?.(i);
     if (out) await i.editReply({ embeds: [card(i, out)] });
   } catch (err) {
     // Hata mesajını sadece komutu kullanan görür
