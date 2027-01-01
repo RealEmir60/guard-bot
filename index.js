@@ -6,7 +6,7 @@ const {
 } = require('discord.js');
 const { joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus: VS } = require('@discordjs/voice');
 
-const { TOKEN, OWNER_IDS = '', YONETICI_ROL_ID = '', GUVENLI_ID = '', PORT = 3000 } = process.env;
+const { TOKEN, OWNER_IDS = '', YONETICI_ROL_ID = '', GUVENLI_ID = '', GUVENLI_ROL = '', PORT = 3000 } = process.env;
 if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
 
 // Render web servisi için basit HTTP sunucusu
@@ -30,9 +30,12 @@ const client = new Client({
     .map((i) => GatewayIntentBits[i]),
 });
 
+const safeRoles = ids(GUVENLI_ROL);
 const isOwner = (g, id) => id === g.ownerId || ids(OWNER_IDS).includes(id);
-const trusted = (g, id) => id === client.user.id || isOwner(g, id)
-  || ids(GUVENLI_ID).includes(id) || cfg(g.id).whitelist.includes(id);
+// ignore: kişinin kendine yeni verdiği roller onu korumaz
+const trusted = (g, id, ignore = []) => id === client.user.id || isOwner(g, id)
+  || ids(GUVENLI_ID).includes(id) || cfg(g.id).whitelist.includes(id)
+  || !!g.members.cache.get(id)?.roles.cache.some((r) => safeRoles.includes(r.id) && !ignore.includes(r.id));
 
 async function log(guild, title, text, color = 0xed4245) {
   const ch = guild.channels.cache.get(cfg(guild.id).log);
@@ -75,12 +78,16 @@ const isDanger = (r) => r && DANGER.some((p) => r.permissions.has(p));
 
 client.on(Events.GuildAuditLogEntryCreate, async (e, guild) => {
   const { action, executorId, targetId } = e;
-  if (!cfg(guild.id).guard || !WATCH[action] || !executorId || trusted(guild, executorId)) return;
-  let added = [];
-  if (action === A.MemberRoleUpdate) {
-    added = (e.changes.find((c) => c.key === '$add')?.new ?? []).filter((r) => isDanger(guild.roles.cache.get(r.id)));
-    if (!added.length) return;
-  }
+  if (!cfg(guild.id).guard || !WATCH[action] || !executorId) return;
+  await guild.members.fetch(executorId).catch(() => null);
+
+  const newRoles = action === A.MemberRoleUpdate ? e.changes.find((c) => c.key === '$add')?.new ?? [] : [];
+  // Biri güvenli rolü kendine verirse, o rol onu korumaz
+  const ignore = executorId === targetId ? newRoles.map((r) => r.id) : [];
+  if (trusted(guild, executorId, ignore)) return;
+
+  const added = newRoles.filter((r) => safeRoles.includes(r.id) || isDanger(guild.roles.cache.get(r.id)));
+  if (action === A.MemberRoleUpdate && !added.length) return;
   await punish(guild, executorId, WATCH[action]);
   await new Promise((r) => setTimeout(r, 1000)); // silme olayının gelmesini bekle
   const old = deleted.get(targetId);
@@ -91,6 +98,9 @@ client.on(Events.GuildAuditLogEntryCreate, async (e, guild) => {
     if (action === A.RoleDelete && old) {
       const role = await guild.roles.create(old.role);
       for (const id of old.members) await guild.members.cache.get(id)?.roles.add(role).catch(() => {});
+      if (safeRoles.includes(targetId)) {
+        await log(guild, '⚠️ Güvenli rol silindi', `Rol geri açıldı. GUVENLI_ROL içindeki eski ID yerine yaz: ${role.id}`);
+      }
     }
     if (action === A.MemberBanAdd) await guild.members.unban(targetId);
     if (action === A.BotAdd) await guild.members.ban(targetId, { reason: 'İzinsiz bot' });
@@ -125,7 +135,7 @@ client.on(Events.MessageUpdate, (_, m) => filter(m));
 
 client.on(Events.GuildMemberAdd, async (m) => {
   const c = cfg(m.guild.id), now = Date.now();
-  if (m.user.bot) return;
+  if (m.user.bot || trusted(m.guild, m.id)) return;
   if (c.minAge && now - m.user.createdTimestamp < c.minAge * 864e5) {
     await m.kick('Hesap çok yeni').catch(() => {});
     return log(m.guild, '👶 Yeni hesap atıldı', `${m.user.tag}`);
